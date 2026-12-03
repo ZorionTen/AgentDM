@@ -1,0 +1,12 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "agentdm": {
+        "type": "local",
+        "command": ["bash", "mcp/run.sh"],
+        "protocol": "legacy"
+      }
+    }
+  }
+}
