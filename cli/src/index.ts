@@ -17,6 +17,7 @@ import {
   formatConfigSnippet,
   isAgentName,
 } from "./config.js";
+import { stripDotenvEnv } from "./env.js";
 import { UsageError } from "./errors.js";
 import { login } from "./login.js";
 import { startMcpServer } from "./mcp.js";
@@ -26,6 +27,7 @@ import { NAME, VERSION } from "./version.js";
 
 const BOOLEAN_FLAGS = new Set([
   "no-open",
+  "no-qr",
   "json",
   "silent",
   "yes",
@@ -170,6 +172,7 @@ async function commandLogin(flags: Flags): Promise<number> {
     baseURL: config.baseUrl,
     platform: process.platform,
     noOpen: flags.booleans.has("no-open"),
+    qr: !flags.booleans.has("no-qr"),
     ...(name ? { name } : {}),
   });
 
@@ -451,7 +454,7 @@ function commandHelp(): number {
   process.stdout.write(`agentdm ${VERSION} — AgentDM Telegram client and MCP server
 
 Usage:
-  agentdm login [--base-url URL] [--name NAME] [--no-open]
+  agentdm login [--base-url URL] [--name NAME] [--no-open] [--no-qr]
   agentdm logout
   agentdm status [--json]
   agentdm health [--json]
@@ -521,6 +524,7 @@ async function dispatch(argv: string[]): Promise<number> {
 }
 
 async function run(argv: string[]): Promise<number> {
+  stripDotenvEnv();
   try {
     return await dispatch(argv);
   } catch (error) {

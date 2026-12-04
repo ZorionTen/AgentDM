@@ -14,6 +14,7 @@ import {
 } from "./credentials.js";
 import { CredentialsError } from "./errors.js";
 import { readSecret } from "./prompt.js";
+import { renderQR } from "./qr.js";
 
 export interface PairingOptions {
   baseURL: string;
@@ -109,6 +110,8 @@ export async function pollPairing(
 
 export interface LoginOptions extends PairingOptions {
   noOpen?: boolean;
+  /** Print a scannable QR code for the verification URL (default: true). */
+  qr?: boolean;
   out?: NodeJS.WritableStream;
 }
 
@@ -135,6 +138,13 @@ export async function login(options: LoginOptions): Promise<Credentials> {
   }
 
   printPairingInstructions(start, out);
+
+  if (options.qr !== false && start.verification_uri) {
+    const qr = await renderQR(start.verification_uri);
+    out.write(`Or scan: ${start.verification_uri}\n`);
+    out.write(qr.endsWith("\n") ? qr : `${qr}\n`);
+    out.write("\n");
+  }
 
   if (start.verification_uri && !options.noOpen) {
     openURL(start.verification_uri);

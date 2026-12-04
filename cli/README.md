@@ -20,6 +20,9 @@ agentdm login                    # device flow approved in Telegram
 agentdm status                   # agent name, ID, reachable chats
 ```
 
+`login` also prints a QR code for the verification URL, so the code can be
+approved by scanning it with a phone; pass `--no-qr` to skip it.
+
 Credentials live in `~/.config/agentdm/credentials.json`
 (`%APPDATA%\agentdm\credentials.json` on Windows), mode 0600. Environment
 overrides: `AGENTDM_BASE_URL`, `AGENTDM_TOKEN` (or `AGENTDM_ADMIN_TOKEN`).
@@ -27,7 +30,7 @@ overrides: `AGENTDM_BASE_URL`, `AGENTDM_TOKEN` (or `AGENTDM_ADMIN_TOKEN`).
 ## Commands
 
 ```
-agentdm login [--base-url URL] [--name NAME] [--no-open]
+agentdm login [--base-url URL] [--name NAME] [--no-open] [--no-qr]
 agentdm logout
 agentdm status [--json]
 agentdm health [--json]

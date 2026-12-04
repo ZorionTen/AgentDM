@@ -51,7 +51,12 @@ agentdm login
   └────────────────────────────┘
 
 Approve in Telegram: https://t.me/YourBot?start=pair_ABCDEFGH
+Or scan: https://t.me/YourBot?start=pair_ABCDEFGH
+<QR code>
 ```
+
+`login` prints a QR code for the verification URL so it can be scanned with a
+phone; pass `--no-qr` to print only the link and code.
 
 Approve the code in Telegram (`/pair ABCD-EFGH`) and the CLI stores a scoped
 agent token in `~/.config/agentdm/credentials.json`
@@ -60,7 +65,7 @@ only message chats that approved them; broadcasts still require the admin token.
 
 | Command | Purpose |
 |---|---|
-| `agentdm login [--base-url URL] [--name NAME]` | Pair this machine via Telegram |
+| `agentdm login [--base-url URL] [--name NAME] [--no-qr]` | Pair this machine via Telegram (prints a scannable QR code) |
 | `agentdm status` | Show the paired agent and reachable chats |
 | `agentdm clients` | List chats this token can reach |
 | `agentdm send --chat <id\|@user\|name> --text "…"` | Send to one chat |

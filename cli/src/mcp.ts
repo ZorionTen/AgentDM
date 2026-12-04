@@ -4,7 +4,9 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { AgentDMClient } from "./client.js";
 import { redactSecrets, requireToken, resolveConfig } from "./credentials.js";
+import { stripDotenvEnv } from "./env.js";
 import { beginPairing, pollPairing } from "./login.js";
+import { renderQR } from "./qr.js";
 import { NAME, VERSION } from "./version.js";
 
 function jsonResult(value: unknown) {
@@ -34,6 +36,8 @@ function notPaired(baseUrl: string) {
 }
 
 export async function startMcpServer(): Promise<void> {
+  stripDotenvEnv();
+
   const server = new McpServer(
     { name: NAME, version: VERSION },
     {
@@ -233,7 +237,9 @@ export async function startMcpServer(): Promise<void> {
       title: "Pair this machine",
       description:
         "Start a Telegram device pairing. Show the user_code to the human and ask " +
-        "them to approve it in Telegram, then poll pair_status with device_code.",
+        "them to approve it in Telegram, then poll pair_status with device_code. " +
+        "The returned qr field holds a scannable QR code for verification_uri that " +
+        "can be shown to the human.",
       inputSchema: {
         name: z
           .string()
@@ -263,8 +269,11 @@ export async function startMcpServer(): Promise<void> {
         return jsonResult({
           ...start,
           base_url: config.baseUrl,
+          qr: start.verification_uri
+            ? await renderQR(start.verification_uri)
+            : "",
           instructions: start.verification_uri
-            ? `Ask the human to open ${start.verification_uri} or send /pair ${start.user_code} to the Telegram bot.`
+            ? `Ask the human to open ${start.verification_uri} or scan the qr code, or send /pair ${start.user_code} to the Telegram bot.`
             : `Ask the human to send /pair ${start.user_code} to the Telegram bot.`,
         });
       } catch (error) {
