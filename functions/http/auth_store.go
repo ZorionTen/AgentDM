@@ -184,12 +184,10 @@ func (s *clientStore) approvePairing(ctx context.Context, p *pairing, a Agent, t
 		return err
 	}
 
-	q := url.Values{}
+	q := approvalPrecondition(p.UpdateTime)
 	for _, f := range []string{"status", "chat_id", "agent_id", "token"} {
 		q.Add("updateMask.fieldPaths", f)
 	}
-	q.Set("currentDocument.exists", "true")
-	q.Set("currentDocument.updateTime", p.UpdateTime)
 	endpoint := fmt.Sprintf("%s/%s?%s", s.baseURL,
 		s.documentPath(projectID, pairingsCollection, p.DeviceHash), q.Encode())
 	if err := s.do(ctx, http.MethodPatch, endpoint, body, nil); err != nil {
@@ -201,6 +199,15 @@ func (s *clientStore) approvePairing(ctx context.Context, p *pairing, a Agent, t
 		return err
 	}
 	return nil
+}
+
+// approvalPrecondition guards the pairing update with the updateTime read
+// earlier. updateTime and exists are a protobuf oneof, so only one may be sent;
+// updateTime already implies the document must exist.
+func approvalPrecondition(updateTime string) url.Values {
+	q := url.Values{}
+	q.Set("currentDocument.updateTime", updateTime)
+	return q
 }
 
 // deletePairing removes a consumed or expired pairing. A missing document is

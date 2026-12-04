@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/functions-framework-go/functions"
@@ -372,11 +373,14 @@ func agentReply(ctx context.Context, msg *Message) string {
 	command, arg := telegramCommand(text)
 	switch command {
 	case "/start":
-		return "Hi! I'm AgentDM. Send me a message and I'll respond."
+		// A t.me deep link usually arrives as "/start pair_CODE", but when the
+		// chat was already started Telegram's Start button sends a bare
+		// "/start". Tell the human how to finish pairing in that case.
+		return startText
 	case "/help":
 		return helpText
 	case "/pair":
-		return "Usage: /pair ABCD-EFGH"
+		return "Send the pairing code shown by your agent, for example /pair ABCD-EFGH."
 	case "/agents":
 		return agentsReply(ctx, msg.Chat.ID)
 	case "/revoke":
@@ -385,7 +389,35 @@ func agentReply(ctx context.Context, msg *Message) string {
 	if strings.HasPrefix(command, "/") {
 		return fmt.Sprintf("Unknown command %s. Try /help.", command)
 	}
+	// Accept the code on its own too: after a bare /start the human may paste
+	// or type the code as a separate message. Only report a pairing failure for
+	// text that actually looks like a code; everything else stays an echo.
+	if looksLikeUserCode(text) {
+		if reply := handlePairCommand(ctx, msg.Chat.ID, normalizeUserCode(text)); reply != pairingFailureText {
+			return reply
+		}
+	}
 	return fmt.Sprintf("Echo: %s", text)
+}
+
+const startText = "Hi! I'm AgentDM.\n\n" +
+	"To pair an agent, send the code shown by `agentdm login`, for example:\n" +
+	"/pair ABCD-EFGH\n\n" +
+	"Once an agent is paired, this chat can receive its messages."
+
+// looksLikeUserCode reports whether text is plausibly a pairing code on its
+// own: short, alphanumeric, and normalizing to exactly userCodeLength.
+func looksLikeUserCode(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || len(trimmed) > 12 {
+		return false
+	}
+	for _, r := range trimmed {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != ' ' {
+			return false
+		}
+	}
+	return len(normalizeUserCode(trimmed)) == userCodeLength
 }
 
 // telegramCommand splits a message into its lower-cased command and the rest of
@@ -414,8 +446,15 @@ func pairingCodeFromText(text string) (string, bool) {
 		return normalizeUserCode(arg), true
 	case "/start":
 		if len(arg) >= 4 && strings.EqualFold(arg[:4], "pair") {
-			return normalizeUserCode(arg[4:]), true
+			arg = arg[4:]
 		}
+		// Also accept "/start ABCD-EFGH" so a manually edited deep link works.
+		// Anything else falls through to the normal /start instructions.
+		code := normalizeUserCode(arg)
+		if len(code) == userCodeLength {
+			return code, true
+		}
+		return "", false
 	}
 	return "", false
 }

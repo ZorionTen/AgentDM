@@ -246,6 +246,17 @@ func TestAuthorizeSend(t *testing.T) {
 	}
 }
 
+func TestApprovalPrecondition(t *testing.T) {
+	q := approvalPrecondition("2026-12-04T16:53:29.951348Z")
+	if got := q.Get("currentDocument.updateTime"); got != "2026-12-04T16:53:29.951348Z" {
+		t.Fatalf("updateTime = %q", got)
+	}
+	// Firestore treats updateTime and exists as a oneof; sending both is a 400.
+	if got := q.Get("currentDocument.exists"); got != "" {
+		t.Fatalf("exists must not be set together with updateTime, got %q", got)
+	}
+}
+
 func TestFilterClients(t *testing.T) {
 	clients := []Client{{ChatID: 1}, {ChatID: 2}, {ChatID: 3}}
 	got := filterClients(clients, []int64{3, 1})
