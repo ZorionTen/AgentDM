@@ -20,6 +20,7 @@ http_env=()
 [[ -n "${TELEGRAM_WEBHOOK_SECRET:-}" ]] && http_env+=("TELEGRAM_WEBHOOK_SECRET=${TELEGRAM_WEBHOOK_SECRET}")
 [[ -n "${AGENTDM_ADMIN_TOKEN:-}" ]]   && http_env+=("AGENTDM_ADMIN_TOKEN=${AGENTDM_ADMIN_TOKEN}")
 [[ -n "${PUBLIC_BASE_URL:-}" ]]       && http_env+=("PUBLIC_BASE_URL=${PUBLIC_BASE_URL}")
+[[ -n "${TELEGRAM_BOT_USERNAME:-}" ]] && http_env+=("TELEGRAM_BOT_USERNAME=${TELEGRAM_BOT_USERNAME}")
 [[ -n "${FIRESTORE_DATABASE:-}" ]]   && http_env+=("FIRESTORE_DATABASE=${FIRESTORE_DATABASE}")
 
 http_args=()
@@ -53,3 +54,13 @@ gcloud functions deploy agentdm-pubsub \
   --entry-point=AgentDMPubSub \
   --trigger-topic="$TOPIC" \
   "${pubsub_args[@]}"
+
+# Pairings hold a one-time token until claimed. Firestore TTL removes abandoned
+# or expired documents even if no device ever polls again.
+if ! gcloud firestore fields ttls update expires_at \
+  --collection-group=pairings \
+  --database="${FIRESTORE_DATABASE:-agentdm}" \
+  --project="$PROJECT_ID" \
+  --enable-ttl --quiet; then
+  echo "warning: could not enable TTL on pairings.expires_at; enable it manually" >&2
+fi

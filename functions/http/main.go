@@ -2,7 +2,13 @@
 //
 //	POST /telegram/webhook  receives updates from Telegram (secret-token protected)
 //	POST /telegram/setup    registers the webhook with Telegram (admin protected)
-//	POST /send              manually sends a Telegram message (admin protected)
+//	POST /send              manually sends a Telegram message (admin or agent token)
+//	GET  /clients           lists chats known to the bot (admin or agent token)
+//	POST /auth/device       starts an agent device pairing
+//	POST /auth/token        exchanges a device code for an agent token
+//	GET  /auth/me           describes the caller's credential
+//	POST /auth/revoke       revokes an agent token
+//	GET  /agents            lists agents (admin protected)
 //	GET  /healthz           liveness probe
 package function
 
@@ -51,6 +57,11 @@ func newMux() *http.ServeMux {
 	m.HandleFunc("/telegram/setup", handleTelegramSetup)
 	m.HandleFunc("/clients", handleClients)
 	m.HandleFunc("/send", handleSend)
+	m.HandleFunc("/auth/device", handleAuthDevice)
+	m.HandleFunc("/auth/token", handleAuthToken)
+	m.HandleFunc("/auth/me", handleAuthMe)
+	m.HandleFunc("/auth/revoke", handleAuthRevoke)
+	m.HandleFunc("/agents", handleAgents)
 	return m
 }
 
@@ -93,14 +104,16 @@ func handleTelegramWebhook(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleSend manually sends a message to one chat, or to every known client
-// when chat_id is "all". This is the endpoint for operational messages that do
-// not originate from Telegram.
+// when chat_id is "all". Admin tokens may target any chat; agent tokens are
+// limited to the chats that approved them and may not broadcast.
 func handleSend(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w, http.MethodPost)
 		return
 	}
-	if !requireAdmin(w, r) {
+	p, err := authenticate(r)
+	if err != nil {
+		writeAuthError(w, err)
 		return
 	}
 
@@ -118,6 +131,10 @@ func handleSend(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("text is longer than Telegram's %d character limit", maxTextRunes)))
 		return
 	}
+	if status, msg, ok := authorizeSend(p, req.ChatID); !ok {
+		writeJSON(w, status, errBody(msg))
+		return
+	}
 
 	if req.ChatID.All {
 		clients, err := store.list(r.Context())
@@ -127,11 +144,6 @@ func handleSend(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, broadcast(r.Context(), clients, req))
-		return
-	}
-
-	if req.ChatID.ID == 0 {
-		writeJSON(w, http.StatusBadRequest, errBody(`chat_id is required (number or "all")`))
 		return
 	}
 
@@ -151,6 +163,11 @@ func handleSend(w http.ResponseWriter, r *http.Request) {
 	var res messageResult
 	_ = json.Unmarshal(raw, &res)
 	log.Printf("manually sent message %d to chat %d", res.MessageID, req.ChatID.ID)
+	if !p.Admin && p.Agent != nil {
+		if err := store.touchAgent(r.Context(), p.Agent.ID); err != nil {
+			log.Printf("touch agent %s: %v", p.Agent.ID, err)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
 		"message_id": res.MessageID,
@@ -191,13 +208,16 @@ func broadcast(ctx context.Context, clients []Client, req sendRequest) broadcast
 	return result
 }
 
-// handleClients lists the chats that have messaged the bot.
+// handleClients lists the chats that have messaged the bot. Agent tokens only
+// see the chats they are paired with.
 func handleClients(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w, http.MethodGet)
 		return
 	}
-	if !requireAdmin(w, r) {
+	p, err := authenticate(r)
+	if err != nil {
+		writeAuthError(w, err)
 		return
 	}
 	clients, err := store.list(r.Context())
@@ -205,6 +225,17 @@ func handleClients(w http.ResponseWriter, r *http.Request) {
 		log.Printf("list clients: %v", err)
 		writeJSON(w, http.StatusBadGateway, errBody(err.Error()))
 		return
+	}
+	if !p.Admin {
+		if p.Agent == nil {
+			writeAuthError(w, authenticationFailed(http.StatusUnauthorized, "invalid or missing token"))
+			return
+		}
+		if !p.Agent.hasScope(scopeClients) {
+			writeJSON(w, http.StatusForbidden, errBody("token is not allowed to list chats"))
+			return
+		}
+		clients = filterClients(clients, p.Agent.ChatIDs)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
@@ -276,15 +307,7 @@ func handleTelegramSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	base := publicBaseURL
-	if base == "" {
-		proto := r.Header.Get("X-Forwarded-Proto")
-		if proto == "" {
-			proto = "https"
-		}
-		base = proto + "://" + r.Host
-	}
-	webhookURL := base + "/telegram/webhook"
+	webhookURL := requestBaseURL(r) + "/telegram/webhook"
 
 	payload := map[string]any{
 		"url":             webhookURL,
@@ -323,28 +346,214 @@ func handleUpdate(ctx context.Context, u Update) error {
 		return nil
 	}
 
-	reply := agentReply(msg)
+	reply := agentReply(ctx, msg)
 	if reply == "" {
 		return nil
 	}
 	return sendTelegramMessage(ctx, msg.Chat.ID, reply, msg.MessageID)
 }
 
+const helpText = "Commands:\n" +
+	"/start - introduction\n" +
+	"/help - this message\n" +
+	"/pair CODE - approve a pending agent pairing\n" +
+	"/agents - list agents paired with this chat\n" +
+	"/revoke <id|name> - revoke an agent paired with this chat\n\n" +
+	"Anything else is passed to the agent and echoed back."
+
 // agentReply decides how the bot responds to an inbound message.
-func agentReply(msg *Message) string {
+func agentReply(ctx context.Context, msg *Message) string {
 	text := strings.TrimSpace(msg.Text)
-	switch {
-	case text == "/start":
-		return "Hi! I'm AgentDM. Send me a message and I'll respond."
-	case text == "/help":
-		return "Commands:\n/start - introduction\n/help - this message\n\nAnything else is passed to the agent."
-	case strings.HasPrefix(text, "/"):
-		command := strings.Fields(text)[0]
-		return fmt.Sprintf("Unknown command %s. Try /help.", command)
-	default:
-		// TODO: hand the message off to the AgentDM agent and return its reply.
-		return fmt.Sprintf("Echo: %s", text)
+
+	if code, ok := pairingCodeFromText(text); ok {
+		return handlePairCommand(ctx, msg.Chat.ID, code)
 	}
+
+	command, arg := telegramCommand(text)
+	switch command {
+	case "/start":
+		return "Hi! I'm AgentDM. Send me a message and I'll respond."
+	case "/help":
+		return helpText
+	case "/pair":
+		return "Usage: /pair ABCD-EFGH"
+	case "/agents":
+		return agentsReply(ctx, msg.Chat.ID)
+	case "/revoke":
+		return revokeReply(ctx, msg.Chat.ID, arg)
+	}
+	if strings.HasPrefix(command, "/") {
+		return fmt.Sprintf("Unknown command %s. Try /help.", command)
+	}
+	return fmt.Sprintf("Echo: %s", text)
+}
+
+// telegramCommand splits a message into its lower-cased command and the rest of
+// the text. The @botname suffix used in groups is stripped.
+func telegramCommand(text string) (command, arg string) {
+	fields := strings.Fields(text)
+	if len(fields) == 0 {
+		return "", ""
+	}
+	command = fields[0]
+	if i := strings.IndexByte(command, '@'); i > 0 {
+		command = command[:i]
+	}
+	return strings.ToLower(command), strings.Join(fields[1:], " ")
+}
+
+// pairingCodeFromText extracts a pairing code from "/pair CODE" or
+// "/start pair_CODE".
+func pairingCodeFromText(text string) (string, bool) {
+	command, arg := telegramCommand(text)
+	switch command {
+	case "/pair":
+		if arg == "" {
+			return "", false
+		}
+		return normalizeUserCode(arg), true
+	case "/start":
+		if len(arg) >= 4 && strings.EqualFold(arg[:4], "pair") {
+			return normalizeUserCode(arg[4:]), true
+		}
+	}
+	return "", false
+}
+
+// handlePairCommand approves a pending pairing for the chat that sent the code.
+func handlePairCommand(ctx context.Context, chatID int64, code string) string {
+	key := strconv.FormatInt(chatID, 10)
+	if pairFailures.exceeded(key) {
+		return pairingFailureText
+	}
+
+	code = normalizeUserCode(code)
+	if len(code) != userCodeLength {
+		pairFailures.fail(key)
+		return pairingFailureText
+	}
+
+	p, err := store.pendingPairingByUserCode(ctx, formatUserCode(code))
+	if err != nil {
+		log.Printf("look up pairing for chat %d: %v", chatID, err)
+		pairFailures.fail(key)
+		return pairingFailureText
+	}
+	if p == nil {
+		pairFailures.fail(key)
+		return pairingFailureText
+	}
+
+	agentID, err := newAgentID()
+	if err != nil {
+		log.Printf("generate agent id: %v", err)
+		return pairingFailureText
+	}
+	token, err := newAgentToken()
+	if err != nil {
+		log.Printf("generate agent token: %v", err)
+		return pairingFailureText
+	}
+
+	agent := Agent{
+		ID:        agentID,
+		Name:      p.Name,
+		Platform:  p.Platform,
+		Scopes:    append([]string(nil), defaultScopes...),
+		ChatIDs:   []int64{chatID},
+		CreatedAt: time.Now().UTC(),
+	}
+	if strings.TrimSpace(agent.Name) == "" {
+		agent.Name = "agent"
+	}
+	if err := store.approvePairing(ctx, p, agent, token); err != nil {
+		log.Printf("approve pairing for agent %s: %v", agentID, err)
+		pairFailures.fail(key)
+		return pairingFailureText
+	}
+
+	pairFailures.reset(key)
+	log.Printf("paired agent %s with chat %d", agentID, chatID)
+	return fmt.Sprintf("✅ Paired \"%s\" (agent %s). This chat can now receive its messages.",
+		agent.Name, agent.ID)
+}
+
+// agentsReply lists the agents paired with one chat.
+func agentsReply(ctx context.Context, chatID int64) string {
+	agents, err := store.listAgents(ctx)
+	if err != nil {
+		log.Printf("list agents for chat %d: %v", chatID, err)
+		return "Could not list agents right now."
+	}
+
+	lines := []string{}
+	for _, a := range agents {
+		if !a.hasChat(chatID) {
+			continue
+		}
+		status := ""
+		if a.Revoked {
+			status = " (revoked)"
+		}
+		lines = append(lines, fmt.Sprintf("%s %s%s - created %s",
+			a.ID, a.Name, status, a.CreatedAt.Format("2006-01-02")))
+	}
+	if len(lines) == 0 {
+		return "No agents are paired with this chat. Use /pair CODE to pair one."
+	}
+	return "Agents paired with this chat:\n" + strings.Join(lines, "\n")
+}
+
+// revokeReply revokes an agent that is paired with the requesting chat.
+func revokeReply(ctx context.Context, chatID int64, arg string) string {
+	arg = strings.TrimSpace(arg)
+	if arg == "" {
+		return "Usage: /revoke <agent-id-prefix|name>"
+	}
+
+	agents, err := store.listAgents(ctx)
+	if err != nil {
+		log.Printf("list agents for revoke in chat %d: %v", chatID, err)
+		return "Could not revoke that agent right now."
+	}
+	match := findAgentForChat(agents, chatID, arg)
+	if match == nil {
+		return "No matching agent for this chat."
+	}
+	if match.Revoked {
+		return "That agent is already revoked."
+	}
+
+	revoked, err := store.revokeAgent(ctx, match.ID)
+	if err != nil {
+		log.Printf("revoke agent %s from chat %d: %v", match.ID, chatID, err)
+		return "Could not revoke that agent right now."
+	}
+	if revoked == 0 {
+		return "That agent is already revoked."
+	}
+	log.Printf("revoked agent %s from chat %d", match.ID, chatID)
+	return fmt.Sprintf("✅ Revoked agent \"%s\" (%s).", match.Name, match.ID)
+}
+
+// findAgentForChat matches an agent paired with chatID by exact name or by ID
+// prefix.
+func findAgentForChat(agents []Agent, chatID int64, query string) *Agent {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil
+	}
+	for i := range agents {
+		agent := &agents[i]
+		if !agent.hasChat(chatID) {
+			continue
+		}
+		if strings.EqualFold(agent.Name, query) ||
+			strings.HasPrefix(strings.ToLower(agent.ID), strings.ToLower(query)) {
+			return agent
+		}
+	}
+	return nil
 }
 
 type sendMessagePayload struct {

@@ -4,7 +4,7 @@
     "servers": {
       "agentdm": {
         "type": "local",
-        "command": ["bash", "mcp/run.sh"],
+        "command": ["agentdm", "mcp"],
         "protocol": "legacy"
       }
     }

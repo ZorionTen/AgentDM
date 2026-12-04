@@ -185,38 +185,9 @@ func (s *clientStore) list(ctx context.Context) ([]Client, error) {
 }
 
 func (s *clientStore) do(ctx context.Context, method, endpoint string, body []byte, out any) error {
-	var reader io.Reader
-	if body != nil {
-		reader = bytes.NewReader(body)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
+	raw, _, err := s.request(ctx, method, endpoint, body)
 	if err != nil {
 		return err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if !s.emulator {
-		token, err := s.accessToken(ctx)
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-
-	resp, err := s.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("firestore request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return fmt.Errorf("read firestore response: %w", err)
-	}
-	if resp.StatusCode >= 300 {
-		return fmt.Errorf("firestore %s %s: HTTP %d: %s",
-			method, endpoint, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	if out != nil {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -224,6 +195,45 @@ func (s *clientStore) do(ctx context.Context, method, endpoint string, body []by
 		}
 	}
 	return nil
+}
+
+// request performs a Firestore REST call and returns the raw response body and
+// HTTP status. Non-2xx responses are errors and leave the body empty.
+func (s *clientStore) request(ctx context.Context, method, endpoint string, body []byte) ([]byte, int, error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
+	if err != nil {
+		return nil, 0, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if !s.emulator {
+		token, err := s.accessToken(ctx)
+		if err != nil {
+			return nil, 0, err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, 0, fmt.Errorf("firestore request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, resp.StatusCode, fmt.Errorf("read firestore response: %w", err)
+	}
+	if resp.StatusCode >= 300 {
+		return nil, resp.StatusCode, fmt.Errorf("firestore %s %s: HTTP %d: %s",
+			method, endpoint, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return raw, resp.StatusCode, nil
 }
 
 func (s *clientStore) accessToken(ctx context.Context) (string, error) {
@@ -268,14 +278,22 @@ func (s *clientStore) accessToken(ctx context.Context) (string, error) {
 }
 
 type firestoreDocument struct {
-	Name   string                    `json:"name"`
-	Fields map[string]firestoreValue `json:"fields"`
+	Name       string                    `json:"name"`
+	Fields     map[string]firestoreValue `json:"fields"`
+	UpdateTime string                    `json:"updateTime"`
 }
 
 type firestoreValue struct {
-	StringValue    *string `json:"stringValue"`
-	IntegerValue   *string `json:"integerValue"`
-	TimestampValue *string `json:"timestampValue"`
+	StringValue    *string         `json:"stringValue"`
+	IntegerValue   *string         `json:"integerValue"`
+	TimestampValue *string         `json:"timestampValue"`
+	BooleanValue   *bool           `json:"booleanValue"`
+	ArrayValue     *firestoreArray `json:"arrayValue"`
+}
+
+// firestoreArray is the array representation used by the Firestore REST API.
+type firestoreArray struct {
+	Values []firestoreValue `json:"values"`
 }
 
 func (d firestoreDocument) client() Client {

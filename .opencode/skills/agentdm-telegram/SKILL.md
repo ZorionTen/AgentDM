@@ -1,22 +1,16 @@
----
-name: AgentDM Telegram
-description: Send Telegram messages through the AgentDM bot, broadcast to all known clients, list chats that have messaged the bot, and check AgentDM health. Use when asked to message someone on Telegram, post an announcement, inspect bot clients, or verify the bot is up.
----
-
 # AgentDM Telegram
 
-AgentDM exposes its admin API as the `agentdm` MCP server. It sends messages
-through the Telegram bot and reads the list of chats that have contacted it.
+AgentDM sends Telegram messages through a bot the human owns, via the `agentdm`
+MCP server. It also exposes a device-pairing flow so the agent can authenticate
+without ever handling the admin token.
 
 ## Prerequisites
 
-- The server is built: `cd mcp && npm install` (builds `dist/`).
-- `.env` contains `PUBLIC_BASE_URL` (or `AGENTDM_BASE_URL`) and
-  `AGENTDM_ADMIN_TOKEN`.
-- `opencode.json` includes the server entry from `opencode.example.json`.
-
-When something is misconfigured the server exits at startup; check
-`opencode mcp list` and the OpenCode logs.
+- `agentdm` is installed and on `PATH` (see the repo README; binaries are
+  published for Linux x64/arm64 and Windows x64).
+- `opencode.json` includes the server entry from `opencode.example.json`
+  (`"command": ["agentdm", "mcp"]`).
+- If `agentdm mcp` cannot start, check `opencode mcp list` and the OpenCode logs.
 
 ## Tools
 
@@ -25,10 +19,25 @@ as `tools.agentdm.<tool>`.
 
 | Tool | Arguments | Purpose |
 | --- | --- | --- |
+| `whoami` | none | Report pairing status, agent name/ID, reachable chats |
+| `pair_account` | `name?`, `platform?` | Start pairing; returns `user_code`, `verification_uri`, `device_code` |
+| `pair_status` | `device_code` | Poll once; saves credentials when approved |
+| `list_clients` | none | List chats this token can reach |
 | `send_message` | `chat_id`, `text`, optional `reply_to_message_id`, `disable_notification` | Send to one chat |
-| `broadcast_message` | `text`, optional `disable_notification` | Send to every known client |
-| `list_clients` | none | List known chats and their IDs |
+| `broadcast_message` | `text`, optional `disable_notification` | Send to every known client (admin only) |
 | `get_health` | none | Check the HTTP function is reachable |
+
+## Authentication workflow
+
+1. Call `whoami`.
+2. If it returns `paired: false`, call `pair_account`.
+3. Show the human the `user_code` and `verification_uri` (or tell them to send
+   `/pair CODE` to the bot). Wait for them to confirm they approved it.
+4. Call `pair_status` with the `device_code` until it returns `approved`.
+5. Continue with the original request.
+
+Never ask the human for the admin token. Never print the token returned by
+`pair_status`; it is stored by the CLI automatically.
 
 ## Workflow
 
@@ -44,7 +53,7 @@ as `tools.agentdm.<tool>`.
 
 ## Rules
 
-- Never reveal, echo, or write `AGENTDM_ADMIN_TOKEN` anywhere.
+- Never reveal, echo, or write any token (`agentdm_…`, admin token) anywhere.
 - Never call `broadcast_message` without explicit user confirmation that the
   message should go to **every** known client.
 - Keep `text` at or below 4096 characters; split longer content into multiple
@@ -59,10 +68,16 @@ as `tools.agentdm.<tool>`.
 
 ```text
 User: Tell @ZorionTheTenth the deploy finished.
-Agent: list_clients -> find username ZorionTheTenth -> send_message(chat_id, "Deploy finished.")
+Agent: whoami -> list_clients -> find username ZorionTheTenth -> send_message(chat_id, "Deploy finished.")
 ```
 
 ```text
 User: Announce maintenance to everyone at 18:00.
 Agent: confirm wording + audience -> broadcast_message("Scheduled maintenance at 18:00 UTC.")
+```
+
+```text
+User: Set yourself up to send me Telegram messages.
+Agent: whoami -> paired:false -> pair_account -> show code ABCD-EFGH
+       -> human approves in Telegram -> pair_status -> approved -> send_message(...)
 ```

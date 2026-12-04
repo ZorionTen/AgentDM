@@ -1,11 +1,11 @@
 {
-  "name": "agentdm-mcp",
-  "version": "1.0.0",
-  "description": "MCP server for the AgentDM Telegram bot admin API",
+  "name": "agentdm",
+  "version": "1.1.0",
+  "description": "AgentDM command-line client and MCP server for the AgentDM Telegram bot",
   "type": "module",
   "license": "MIT",
   "bin": {
-    "agentdm-mcp": "dist/index.js"
+    "agentdm": "dist/index.js"
   },
   "main": "dist/index.js",
   "files": [
@@ -17,10 +17,10 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "prepare": "npm run build",
-    "start": "node dist/index.js",
+    "bundle": "bun build src/index.ts --compile --outfile dist/release/agentdm",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node test/smoke.mjs"
+    "test": "node test/smoke.mjs && node --test test/credentials.test.mjs",
+    "test:live": "node test/live.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
