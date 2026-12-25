@@ -46,6 +46,17 @@ jobs:
           npm run build
           npm test
 
+      - name: Build standalone server (ZLambda)
+        run: |
+          cd functions/http
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" \
+            -o /tmp/agentdm-server ./cmd/agentdm-server
+          mkdir -p dist/release
+          cp /tmp/agentdm-server dist/release/agentdm-server
+          tar -C dist/release -czf dist/release/agentdm-server-linux-amd64.tar.gz agentdm-server
+          sha256sum dist/release/agentdm-server-linux-amd64.tar.gz \
+            > dist/release/agentdm-server-linux-amd64.tar.gz.sha256
+
       - name: Build standalone binaries
         run: bash cli/scripts/build-release.sh
 
@@ -64,5 +75,7 @@ jobs:
             cli/dist/release/agentdm-linux-arm64.sha256 \
             cli/dist/release/agentdm-windows-x64.exe.sha256 \
             cli/dist/release/sha256sums.txt \
+            functions/http/dist/release/agentdm-server-linux-amd64.tar.gz \
+            functions/http/dist/release/agentdm-server-linux-amd64.tar.gz.sha256 \
             install.sh install.ps1 \
             --clobber

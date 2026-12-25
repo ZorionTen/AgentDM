@@ -8,6 +8,7 @@ holding the bot token.
 
 ```
 functions/http/     HTTP endpoints: webhook, auth/pairing, send, clients, health
+functions/http/cmd/agentdm-server/  standalone HTTP server binary (ZLambda/containers)
 functions/pubsub/   Outbound queue: messages on agentdm-events are sent to Telegram
 cli/                agentdm CLI + MCP server, compiled to standalone binaries
 .opencode/skills/   Agent skill that documents the MCP tools
@@ -215,6 +216,31 @@ gcloud pubsub topics publish agentdm-events \
 
 Payload: `chat_id` (number), `text` (≤4096 chars), optional
 `reply_to_message_id` and `disable_notification`.
+
+## Standalone server (ZLambda / containers)
+
+Release asset `agentdm-server-linux-amd64.tar.gz` contains `agentdm-server`, a
+static binary that serves the same routes on `127.0.0.1:$PORT` (override with
+`HOST`). Build it with:
+
+```bash
+cd functions/http
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o agentdm-server ./cmd/agentdm-server
+```
+
+For a ZLambda service on route `/agentdm`, set `PUBLIC_BASE_URL` to the full
+route URL and point Firestore at ZLambda's loopback emulator facade (no
+Firebase credentials in the service):
+
+```env
+FIRESTORE_EMULATOR_HOST=127.0.0.1:9000
+GOOGLE_CLOUD_PROJECT=zlambda
+FIRESTORE_DATABASE=(default)
+PUBLIC_BASE_URL=https://<zlambda-host>/agentdm
+```
+
+Then register the webhook with `POST /agentdm/telegram/setup` (admin bearer
+token). `agentdm login --base-url https://<zlambda-host>/agentdm` pairs agents.
 
 ## Data model
 
