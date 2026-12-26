@@ -69,7 +69,7 @@ only message chats that approved them; broadcasts still require the admin token.
 | `agentdm login [--base-url URL] [--name NAME] [--no-qr]` | Pair this machine via Telegram (prints a scannable QR code) |
 | `agentdm status` | Show the paired agent and reachable chats |
 | `agentdm clients` | List chats this token can reach |
-| `agentdm send --chat <id\|@user\|name> --text "…"` | Send to one chat |
+| `agentdm send --chat <id\|@user\|name> [--text "…"] [--image PATH_OR_URL]` | Send a text message or photo to one chat |
 | `agentdm broadcast --text "…" --yes` | Broadcast (admin token only) |
 | `agentdm mcp` | Run the MCP server over stdio |
 | `agentdm config [--agent opencode\|claude\|codex\|cursor]` | Print MCP registration |
@@ -87,8 +87,8 @@ Full endpoint contract: [docs/auth-flow.md](docs/auth-flow.md).
 automatically. Environment overrides: `AGENTDM_BASE_URL`, `AGENTDM_TOKEN`
 (`AGENTDM_ADMIN_TOKEN` is accepted as an alias).
 
-Tools: `send_message`, `broadcast_message`, `list_clients`, `get_health`,
-`whoami`, `pair_account`, `pair_status`.
+Tools: `send_message`, `send_image`, `broadcast_message`, `list_clients`,
+`get_health`, `whoami`, `pair_account`, `pair_status`.
 
 Register it with one command:
 
@@ -146,7 +146,38 @@ curl -sS -X POST "$BASE/send" \
 ```
 
 Other `/send` fields: `reply_to_message_id` (single chat only),
-`disable_notification`.
+`disable_notification`, and `image`.
+
+#### Sending photos (`image`)
+
+Pass `"image":"https://..."` to send a remote photo, or
+`"image":"data:image/png;base64,..."` to inline image bytes. Supported MIME
+types are `image/jpeg`, `image/png`, `image/webp`, and `image/gif`; the decoded
+image may be at most 10 MiB:
+
+```bash
+curl -sS -X POST "$BASE/send" \
+  -H "Authorization: Bearer $AGENTDM_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"chat_id": 123456789, "image": "https://example.com/chart.png", "text": "Latest chart"}'
+```
+
+```bash
+curl -sS -X POST "$BASE/send" \
+  -H "Authorization: Bearer $AGENTDM_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"chat_id": 123456789, "image": "data:image/png;base64,...", "text": "Latest chart"}'
+```
+
+The CLI reads a local file, checks its format and size, and encodes it for you:
+
+```bash
+agentdm send --chat 123456789 --image ./chart.png --text "Latest chart"
+```
+
+When `image` is present, `text` is an optional caption of at most 1024
+characters. Without `image`, `text` is required and may be up to 4096
+characters. Broadcasts with `chat_id: "all"` accept `image` too (admin only).
 
 ## Telegram commands
 

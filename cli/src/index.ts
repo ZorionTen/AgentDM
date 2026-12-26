@@ -19,6 +19,7 @@ import {
 } from "./config.js";
 import { stripDotenvEnv } from "./env.js";
 import { UsageError } from "./errors.js";
+import { prepareImageInput } from "./image.js";
 import { login } from "./login.js";
 import { startMcpServer } from "./mcp.js";
 import { askYesNo, isInteractive } from "./prompt.js";
@@ -40,6 +41,7 @@ const VALUE_FLAGS = new Set([
   "name",
   "chat",
   "text",
+  "image",
   "reply-to",
   "agent",
 ]);
@@ -327,14 +329,27 @@ async function commandClients(flags: Flags): Promise<number> {
 async function commandSend(flags: Flags): Promise<number> {
   const chatQuery = flags.values.get("chat");
   const text = flags.values.get("text");
+  const imageInput = flags.values.get("image");
   if (!chatQuery) {
     throw new UsageError("send requires --chat <id|@username|name>");
   }
-  if (!text) {
-    throw new UsageError("send requires --text TEXT");
-  }
-  if (text.length > 4096) {
-    throw new UsageError("--text must be 4096 characters or fewer");
+
+  let image: string | undefined;
+  let messageText: string;
+  if (imageInput !== undefined) {
+    if (text !== undefined && [...text].length > 1024) {
+      throw new UsageError("--text caption must be 1024 characters or fewer");
+    }
+    image = prepareImageInput(imageInput);
+    messageText = text ?? "";
+  } else {
+    if (!text) {
+      throw new UsageError("send requires --text TEXT or --image PATH_OR_URL");
+    }
+    if ([...text].length > 4096) {
+      throw new UsageError("--text must be 4096 characters or fewer");
+    }
+    messageText = text;
   }
 
   let replyTo: number | undefined;
@@ -355,7 +370,8 @@ async function commandSend(flags: Flags): Promise<number> {
 
   const response = await client.sendMessage({
     chatId: target.chatId,
-    text,
+    text: messageText,
+    ...(image !== undefined ? { image } : {}),
     ...(replyTo ? { replyToMessageId: replyTo } : {}),
     disableNotification: flags.booleans.has("silent"),
   });
@@ -368,7 +384,7 @@ async function commandSend(flags: Flags): Promise<number> {
     });
   } else {
     process.stdout.write(
-      `Sent message ${response.message_id} to ${target.label} (chat ${target.chatId}).\n`,
+      `Sent ${image !== undefined ? "photo message" : "message"} ${response.message_id} to ${target.label} (chat ${target.chatId}).\n`,
     );
   }
   return 0;
@@ -459,7 +475,7 @@ Usage:
   agentdm status [--json]
   agentdm health [--json]
   agentdm clients [--json]
-  agentdm send --chat <id|@username|name> --text TEXT [--reply-to N] [--silent] [--json]
+  agentdm send --chat <id|@username|name> [--text TEXT] [--image PATH_OR_URL] [--reply-to N] [--silent] [--json]
   agentdm broadcast --text TEXT [--silent] [--yes] [--json]
   agentdm mcp
   agentdm config [--agent opencode|claude|codex|cursor] [--json]

@@ -5,6 +5,7 @@ import { z } from "zod";
 import { AgentDMClient } from "./client.js";
 import { redactSecrets, requireToken, resolveConfig } from "./credentials.js";
 import { stripDotenvEnv } from "./env.js";
+import { prepareImageInput } from "./image.js";
 import { beginPairing, pollPairing } from "./login.js";
 import { renderQR } from "./qr.js";
 import { NAME, VERSION } from "./version.js";
@@ -49,8 +50,9 @@ export async function startMcpServer(): Promise<void> {
         "pair_status with the device_code until it reports approved. " +
         "Never ask the human for the admin token and never reveal tokens. " +
         "Use list_clients to discover chat IDs. Use send_message for one chat, " +
-        "and broadcast_message only when the human explicitly confirms sending " +
-        "to every known client.",
+        "use send_image to send a photo (local file path, http(s) URL, or data " +
+        "URL) with an optional caption, and use broadcast_message only when the " +
+        "human explicitly confirms sending to every known client.",
     },
   );
 
@@ -98,6 +100,76 @@ export async function startMcpServer(): Promise<void> {
           await client.sendMessage({
             chatId: chat_id,
             text,
+            replyToMessageId: reply_to_message_id,
+            disableNotification: disable_notification,
+          }),
+        );
+      } catch (error) {
+        return failure(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "send_image",
+    {
+      title: "Send Telegram photo",
+      description:
+        "Send a photo to one Telegram chat. image may be a local file path " +
+        "(jpeg, png, webp, or gif up to 10 MiB), an http(s) URL, or a data URL. " +
+        "Use list_clients to discover chat IDs.",
+      inputSchema: {
+        chat_id: z
+          .number()
+          .int()
+          .describe("Telegram chat ID, for example 601236342"),
+        image: z
+          .string()
+          .min(1)
+          .describe(
+            "Local image file path, http(s) image URL, or data:image/...;base64,... data URL",
+          ),
+        caption: z
+          .string()
+          .max(1024)
+          .optional()
+          .describe("Optional photo caption (Telegram limit: 1024 characters)"),
+        reply_to_message_id: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Optional message ID to reply to"),
+        disable_notification: z
+          .boolean()
+          .optional()
+          .describe("Send the photo silently"),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        openWorldHint: true,
+      },
+    },
+    async ({
+      chat_id,
+      image,
+      caption,
+      reply_to_message_id,
+      disable_notification,
+    }) => {
+      try {
+        const resolvedImage = prepareImageInput(image);
+        const config = resolveConfig();
+        const client = new AgentDMClient({
+          baseURL: config.baseUrl,
+          token: requireToken(config),
+        });
+        return jsonResult(
+          await client.sendMessage({
+            chatId: chat_id,
+            text: caption ?? "",
+            image: resolvedImage,
             replyToMessageId: reply_to_message_id,
             disableNotification: disable_notification,
           }),

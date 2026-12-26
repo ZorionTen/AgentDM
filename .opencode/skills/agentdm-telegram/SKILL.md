@@ -24,6 +24,7 @@ as `tools.agentdm.<tool>`.
 | `pair_status` | `device_code` | Poll once; saves credentials when approved |
 | `list_clients` | none | List chats this token can reach |
 | `send_message` | `chat_id`, `text`, optional `reply_to_message_id`, `disable_notification` | Send to one chat |
+| `send_image` | `chat_id`, `image`, optional `caption` (≤1024), `reply_to_message_id`, `disable_notification` | Send a photo from a local path, http(s) URL, or data URL |
 | `broadcast_message` | `text`, optional `disable_notification` | Send to every known client (admin only) |
 | `get_health` | none | Check the HTTP function is reachable |
 
@@ -46,8 +47,10 @@ Never ask the human for the admin token. Never print the token returned by
    groups. Do not guess a chat ID if a matching client exists.
 2. **Confirm the content.** The user is responsible for what gets sent. For
    anything longer than a short operational notice, show the exact text.
-3. **Send.** Use `send_message` for one chat. Use `broadcast_message` only
-   after the user explicitly confirms a broadcast to all clients.
+3. **Send.** Use `send_message` for one chat, or `send_image` for a photo
+   (local jpeg/png/webp/gif up to 10 MiB, http(s) URL, or data URL; optional
+   caption up to 1024 characters). Use `broadcast_message` only after the user
+   explicitly confirms a broadcast to all clients.
 4. **Report the result.** `send_message` returns `message_id`. Broadcasts
    return `total`, `sent`, `failed`, and up to 20 per-chat errors.
 
@@ -58,7 +61,11 @@ Never ask the human for the admin token. Never print the token returned by
   message should go to **every** known client.
 - Keep `text` at or below 4096 characters; split longer content into multiple
   messages and send them in order.
-- `reply_to_message_id` only applies to `send_message`, not broadcasts.
+- For `send_image`, keep `caption` at or below 1024 characters; put longer
+  content in a separate `send_message`. Supported formats are jpeg, png, webp,
+  and gif, up to 10 MiB.
+- `reply_to_message_id` only applies to `send_message` and `send_image`, not
+  broadcasts.
 - If a tool returns an authentication or 5xx error, stop and report it. Do not
   retry the same call blindly.
 - These tools have real side effects on real people. Treat every send as
@@ -69,6 +76,11 @@ Never ask the human for the admin token. Never print the token returned by
 ```text
 User: Tell @ZorionTheTenth the deploy finished.
 Agent: whoami -> list_clients -> find username ZorionTheTenth -> send_message(chat_id, "Deploy finished.")
+```
+
+```text
+User: Send @ZorionTheTenth this chart: ./chart.png with caption "Weekly numbers".
+Agent: whoami -> list_clients -> find username ZorionTheTenth -> send_image(chat_id, "./chart.png", caption="Weekly numbers")
 ```
 
 ```text

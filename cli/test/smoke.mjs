@@ -34,6 +34,7 @@ try {
     "list_clients",
     "pair_account",
     "pair_status",
+    "send_image",
     "send_message",
     "whoami",
   ];
@@ -62,6 +63,14 @@ try {
   const clients = tools.find((tool) => tool.name === "list_clients");
   if (clients?.annotations?.readOnlyHint !== true) {
     throw new Error("list_clients must be read-only");
+  }
+
+  const sendImage = tools.find((tool) => tool.name === "send_image");
+  if (
+    sendImage?.annotations?.destructiveHint !== false ||
+    sendImage.annotations.openWorldHint !== true
+  ) {
+    throw new Error("send_image must be non-destructive and open-world");
   }
 
   const whoami = await client.callTool({ name: "whoami", arguments: {} });

@@ -1,6 +1,6 @@
 {
   "name": "agentdm",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "AgentDM command-line client and MCP server for the AgentDM Telegram bot",
   "type": "module",
   "license": "MIT",

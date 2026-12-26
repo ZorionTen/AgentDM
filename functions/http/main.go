@@ -22,6 +22,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -32,10 +33,14 @@ import (
 	"github.com/GoogleCloudPlatform/functions-framework-go/functions"
 )
 
+var telegramAPIBase = "https://api.telegram.org"
+
 const (
-	telegramAPIBase = "https://api.telegram.org"
-	maxBodyBytes    = 1 << 20 // 1 MiB
-	maxTextRunes    = 4096    // Telegram's per-message limit
+	maxBodyBytes     = 1 << 20  // 1 MiB
+	maxSendBodyBytes = 16 << 20 // 16 MiB, to carry a base64 10 MiB image
+	maxTextRunes     = 4096     // Telegram's per-message limit
+	maxCaptionRunes  = 1024     // Telegram's photo caption limit
+	maxImageBytes    = 10 << 20 // 10 MiB decoded image limit
 )
 
 var (
@@ -119,18 +124,32 @@ func handleSend(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req sendRequest
-	if err := decodeJSON(r, &req); err != nil {
+	if err := decodeSendJSON(w, r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, errBody(err.Error()))
 		return
 	}
-	if strings.TrimSpace(req.Text) == "" {
-		writeJSON(w, http.StatusBadRequest, errBody("text is required"))
-		return
-	}
-	if utf8.RuneCountInString(req.Text) > maxTextRunes {
-		writeJSON(w, http.StatusBadRequest, errBody(
-			fmt.Sprintf("text is longer than Telegram's %d character limit", maxTextRunes)))
-		return
+	var img *imageInput
+	if req.Image != "" {
+		img, err = parseImageInput(req.Image)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, errBody(err.Error()))
+			return
+		}
+		if utf8.RuneCountInString(req.Text) > maxCaptionRunes {
+			writeJSON(w, http.StatusBadRequest, errBody(
+				fmt.Sprintf("caption is longer than Telegram's %d character limit", maxCaptionRunes)))
+			return
+		}
+	} else {
+		if strings.TrimSpace(req.Text) == "" {
+			writeJSON(w, http.StatusBadRequest, errBody("text is required"))
+			return
+		}
+		if utf8.RuneCountInString(req.Text) > maxTextRunes {
+			writeJSON(w, http.StatusBadRequest, errBody(
+				fmt.Sprintf("text is longer than Telegram's %d character limit", maxTextRunes)))
+			return
+		}
 	}
 	if status, msg, ok := authorizeSend(p, req.ChatID); !ok {
 		writeJSON(w, status, errBody(msg))
@@ -144,17 +163,11 @@ func handleSend(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadGateway, errBody(err.Error()))
 			return
 		}
-		writeJSON(w, http.StatusOK, broadcast(r.Context(), clients, req))
+		writeJSON(w, http.StatusOK, broadcast(r.Context(), clients, req, img))
 		return
 	}
 
-	payload := sendMessagePayload{
-		ChatID:              req.ChatID.ID,
-		Text:                req.Text,
-		ReplyToMessageID:    req.ReplyToMessageID,
-		DisableNotification: req.DisableNotification,
-	}
-	raw, err := callTelegram(r.Context(), "sendMessage", payload)
+	raw, err := sendToChat(r.Context(), req.ChatID.ID, req.Text, req.ReplyToMessageID, req.DisableNotification, img)
 	if err != nil {
 		log.Printf("manual send to chat %d failed: %v", req.ChatID.ID, err)
 		writeJSON(w, http.StatusBadGateway, errBody(err.Error()))
@@ -177,7 +190,7 @@ func handleSend(w http.ResponseWriter, r *http.Request) {
 
 // broadcast sends the same message to every known client. Sends are paced to
 // stay under Telegram's per-chat rate limits; failures are reported per chat.
-func broadcast(ctx context.Context, clients []Client, req sendRequest) broadcastResult {
+func broadcast(ctx context.Context, clients []Client, req sendRequest, img *imageInput) broadcastResult {
 	result := broadcastResult{OK: true, Broadcast: true, Total: len(clients)}
 
 	for i, client := range clients {
@@ -191,12 +204,7 @@ func broadcast(ctx context.Context, clients []Client, req sendRequest) broadcast
 			}
 		}
 
-		payload := sendMessagePayload{
-			ChatID:              client.ChatID,
-			Text:                req.Text,
-			DisableNotification: req.DisableNotification,
-		}
-		if _, err := callTelegram(ctx, "sendMessage", payload); err != nil {
+		if _, err := sendToChat(ctx, client.ChatID, req.Text, 0, req.DisableNotification, img); err != nil {
 			result.Failed++
 			log.Printf("broadcast to chat %d failed: %v", client.ChatID, err)
 			if len(result.Errors) < 20 {
@@ -248,6 +256,7 @@ func handleClients(w http.ResponseWriter, r *http.Request) {
 type sendRequest struct {
 	ChatID              chatTarget `json:"chat_id"`
 	Text                string     `json:"text"`
+	Image               string     `json:"image,omitempty"`
 	ReplyToMessageID    int64      `json:"reply_to_message_id,omitempty"`
 	DisableNotification bool       `json:"disable_notification,omitempty"`
 }
@@ -638,31 +647,38 @@ type messageResult struct {
 	MessageID int64 `json:"message_id"`
 }
 
-// callTelegram invokes a Telegram Bot API method. The bot token is part of the
-// URL, so the URL is never logged. A 429 response is retried once after the
-// server-provided delay.
+// callTelegram invokes a Telegram Bot API method with a JSON payload. The bot
+// token is part of the URL, so the URL is never logged. A 429 response is
+// retried once after the server-provided delay.
 func callTelegram(ctx context.Context, method string, payload any) (json.RawMessage, error) {
-	if botToken == "" {
-		return nil, errors.New("TELEGRAM_BOT_TOKEN is not configured")
-	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("encode %s payload: %w", method, err)
 	}
+	return callTelegramBody(ctx, method, "application/json", body)
+}
 
-	url := telegramAPIBase + "/bot" + botToken + "/" + method
+// callTelegramBody posts an already-encoded request body to a Telegram Bot API
+// method, retrying once after a 429 as callTelegram does. The body is re-read
+// from memory for each attempt so multipart uploads can be retried too.
+func callTelegramBody(ctx context.Context, method, contentType string, body []byte) (json.RawMessage, error) {
+	if botToken == "" {
+		return nil, errors.New("TELEGRAM_BOT_TOKEN is not configured")
+	}
+
+	endpoint := telegramAPIBase + "/bot" + botToken + "/" + method
 	client := &http.Client{Timeout: 15 * time.Second}
 
 	for attempt := 0; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("build telegram %s request: %w", method, sanitizeTransportError(err))
 		}
-		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Type", contentType)
 
 		resp, err := client.Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("call telegram %s: %w", method, err)
+			return nil, fmt.Errorf("call telegram %s: %w", method, sanitizeTransportError(err))
 		}
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
@@ -691,6 +707,19 @@ func callTelegram(ctx context.Context, method string, payload any) (json.RawMess
 		}
 		return nil, fmt.Errorf("telegram %s failed: %d %s", method, env.ErrorCode, env.Description)
 	}
+}
+
+// sanitizeTransportError strips the request URL from transport errors so the
+// bot token embedded in the Telegram API URL is never exposed in logs.
+func sanitizeTransportError(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		if urlErr.Err != nil {
+			return urlErr.Err
+		}
+		return errors.New("telegram request failed")
+	}
+	return err
 }
 
 // Update is the subset of a Telegram update that the bot handles.
@@ -744,6 +773,24 @@ func decodeJSON(r *http.Request, dst any) error {
 	dec := json.NewDecoder(io.LimitReader(r.Body, maxBodyBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("invalid JSON body: %w", err)
+	}
+	return nil
+}
+
+// decodeSendJSON is decodeJSON for /send, which accepts a larger body so base64
+// image data up to 10 MiB fits. Use http.MaxBytesReader so oversized requests
+// are rejected cleanly with a 400 instead of a confusing EOF.
+func decodeSendJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	defer r.Body.Close()
+	r.Body = http.MaxBytesReader(w, r.Body, maxSendBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return fmt.Errorf("request body is too large (max %d bytes)", maxSendBodyBytes)
+		}
 		return fmt.Errorf("invalid JSON body: %w", err)
 	}
 	return nil

@@ -9,6 +9,8 @@ export interface AgentDMOptions {
 export interface SendMessageInput {
   chatId: number;
   text: string;
+  /** http(s) URL, data URL, or nothing for a text-only message. */
+  image?: string;
   replyToMessageId?: number;
   disableNotification?: boolean;
 }
@@ -144,6 +146,7 @@ function errorDetails(
 interface RequestOptions {
   body?: unknown;
   auth?: boolean;
+  timeoutMs?: number;
 }
 
 export class AgentDMClient {
@@ -162,10 +165,14 @@ export class AgentDMClient {
   }
 
   sendMessage(input: SendMessageInput): Promise<SendMessageResponse> {
+    const timeoutMs = input.image
+      ? Math.max(this.timeoutMs, 120_000)
+      : this.timeoutMs;
     return this.request<SendMessageResponse>("POST", "/send", {
       body: {
         chat_id: input.chatId,
         text: input.text,
+        ...(input.image ? { image: input.image } : {}),
         ...(input.replyToMessageId
           ? { reply_to_message_id: input.replyToMessageId }
           : {}),
@@ -173,6 +180,7 @@ export class AgentDMClient {
           ? { disable_notification: true }
           : {}),
       },
+      timeoutMs,
     });
   }
 
@@ -244,8 +252,9 @@ export class AgentDMClient {
       init.body = JSON.stringify(options.body);
     }
 
+    const timeoutMs = options.timeoutMs ?? this.timeoutMs;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     let response: Response;
     try {
       response = await fetch(this.baseURL + path, {
@@ -256,7 +265,7 @@ export class AgentDMClient {
       const detail =
         error instanceof Error
           ? error.name === "AbortError"
-            ? `request timed out after ${this.timeoutMs} ms`
+            ? `request timed out after ${timeoutMs} ms`
             : error.message
           : String(error);
       throw new AgentDMError(
